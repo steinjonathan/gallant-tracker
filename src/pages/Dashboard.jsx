@@ -2,279 +2,332 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { supabase } from '../supabaseClient'
 import { useBluetooth } from '../hooks/useBluetooth'
-import MetricCard from '../components/MetricCard'
+import ActivityGame from '../game/ActivityGame'
+import SummaryGame from '../game/SummaryGame'
 
-const LOG_INTERVAL_MS = 2000 // salva um ponto a cada 2 segundos
-
-function fmt(val, decimals = 1, unit = '') {
-  if (val == null) return '—'
-  return `${Number(val).toFixed(decimals)}${unit}`
-}
-
-function fmtDuration(seconds) {
-  const h = Math.floor(seconds / 3600)
-  const m = Math.floor((seconds % 3600) / 60)
-  const s = seconds % 60
-  if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
-}
-
+// ─── Dashboard ────────────────────────────────────────────────────────────────
+// Tela principal: lobby → playing → summary
+// Faz a integração do jogo com o Bluetooth e o Supabase
 export default function Dashboard({ user, isGuest, onExitGuest }) {
   const navigate = useNavigate()
-  const { status, data, errorMsg, connect, disconnect, onData } = useBluetooth()
+  const { status, data, errorMsg, connect, disconnect } = useBluetooth()
 
-  const [activity, setActivity]       = useState(null) // { id, startedAt }
-  const [elapsed, setElapsed]         = useState(0)
-  const [finishing, setFinishing]     = useState(false)
+  // screen: 'lobby' | 'playing' | 'summary'
+  const [screen,   setScreen]   = useState('lobby')
+  const [paused,   setPaused]   = useState(false)
+  const [elapsed,  setElapsed]  = useState(0)
+  const [result,   setResult]   = useState(null)
+  const [saving,   setSaving]   = useState(false)
 
-  // Acumuladores de métricas para o resumo final
-  const metricsRef = useRef({ points: 0, sumSpeed: 0, maxSpeed: 0, sumCadence: 0, maxCadence: 0, sumPower: 0, maxPower: 0 })
+  // Activity Supabase row id (null in guest mode)
+  const activityIdRef = useRef(null)
+  const timerRef      = useRef(null)
+  const logTimerRef   = useRef(null)
+  const lastDataRef   = useRef(null)
 
-  // Timer de duração
-  const timerRef     = useRef(null)
-  const logTimerRef  = useRef(null)
-  const lastDataRef  = useRef(null)
-
-  // Atualiza referência dos dados mais recentes
+  // Keep lastDataRef fresh
   useEffect(() => { lastDataRef.current = data }, [data])
 
-  // Acumula métricas para resumo
-  useEffect(() => {
-    if (!activity || !data) return
-    const m = metricsRef.current
-    m.points++
-    if (data.speed   != null) { m.sumSpeed   += data.speed;   if (data.speed   > m.maxSpeed)   m.maxSpeed   = data.speed }
-    if (data.cadence != null) { m.sumCadence += data.cadence; if (data.cadence > m.maxCadence) m.maxCadence = data.cadence }
-    if (data.power   != null) { m.sumPower   += data.power;   if (data.power   > m.maxPower)   m.maxPower   = data.power }
-  }, [data, activity])
-
-  // Inicia atividade
-  const startActivity = async () => {
-    const startedAt = new Date().toISOString()
-
-    metricsRef.current = { points: 0, sumSpeed: 0, maxSpeed: 0, sumCadence: 0, maxCadence: 0, sumPower: 0, maxPower: 0 }
+  // ── Start activity ──────────────────────────────────────────────────────────
+  const startActivity = useCallback(async () => {
     setElapsed(0)
+    setPaused(false)
 
-    if (isGuest) {
-      // Modo visitante: apenas inicia os timers, sem salvar no banco
-      setActivity({ id: null, startedAt })
-      timerRef.current = setInterval(() => setElapsed(e => e + 1), 1000)
-      return
+    if (!isGuest) {
+      const { data: row, error } = await supabase
+        .from('activities')
+        .insert({ user_id: user.id, started_at: new Date().toISOString() })
+        .select()
+        .single()
+      if (error) { alert('Erro ao iniciar atividade: ' + error.message); return }
+      activityIdRef.current = row.id
+
+      // Log a data point every 2 seconds
+      logTimerRef.current = setInterval(async () => {
+        const d = lastDataRef.current
+        if (!d || !activityIdRef.current) return
+        await supabase.from('activity_data_points').insert({
+          activity_id: activityIdRef.current,
+          speed:    d.speed    ?? null,
+          cadence:  d.cadence  ?? null,
+          power:    d.power    ?? null,
+          distance: d.distance ?? null,
+          calories: d.calories ?? null,
+        })
+      }, 2000)
     }
 
-    const { data: row, error } = await supabase
-      .from('activities')
-      .insert({ user_id: user.id, started_at: startedAt })
-      .select()
-      .single()
+    // Duration timer
+    timerRef.current = setInterval(() => setElapsed((e) => e + 1), 1000)
+    setScreen('playing')
+  }, [isGuest, user])
 
-    if (error) { alert('Erro ao iniciar atividade: ' + error.message); return }
+  // ── Pause / resume ──────────────────────────────────────────────────────────
+  const handlePause = useCallback(() => {
+    setPaused((p) => {
+      if (p) {
+        // Resuming — restart timer
+        timerRef.current = setInterval(() => setElapsed((e) => e + 1), 1000)
+      } else {
+        // Pausing — stop timer
+        clearInterval(timerRef.current)
+      }
+      return !p
+    })
+  }, [])
 
-    setActivity({ id: row.id, startedAt })
-
-    // Timer de duração
-    timerRef.current = setInterval(() => setElapsed(e => e + 1), 1000)
-
-    // Timer de log de dados
-    logTimerRef.current = setInterval(async () => {
-      const d = lastDataRef.current
-      if (!d) return
-      await supabase.from('activity_data_points').insert({
-        activity_id: row.id,
-        speed:    d.speed    ?? null,
-        cadence:  d.cadence  ?? null,
-        power:    d.power    ?? null,
-        distance: d.distance ?? null,
-        calories: d.calories ?? null,
-      })
-    }, LOG_INTERVAL_MS)
-  }
-
-  // Encerra atividade
-  const endActivity = async () => {
-    if (!activity) return
-
+  // ── Finish activity ─────────────────────────────────────────────────────────
+  const handleFinish = useCallback(async (gameResult) => {
     clearInterval(timerRef.current)
     clearInterval(logTimerRef.current)
+    setPaused(false)
 
-    if (isGuest) {
-      // Modo visitante: apenas reseta, sem salvar
-      setActivity(null)
-      setElapsed(0)
-      return
-    }
+    setResult(gameResult)
+    setScreen('summary')
 
-    setFinishing(true)
+    if (isGuest || !activityIdRef.current) return
 
-    const endedAt = new Date().toISOString()
-    const m = metricsRef.current
-    const pts = m.points || 1
+    setSaving(true)
+    const avgSpeed = gameResult.avgSpeed || 0
+    const totalPts = gameResult.collected.reduce((s, c) => s + c.points, 0)
 
     await supabase.from('activities').update({
-      ended_at:        endedAt,
-      duration_seconds: elapsed,
-      avg_speed:    m.points ? +(m.sumSpeed   / pts).toFixed(2) : null,
-      max_speed:    m.maxSpeed   || null,
-      avg_cadence:  m.points ? +(m.sumCadence / pts).toFixed(1) : null,
-      max_cadence:  m.maxCadence || null,
-      avg_power:    m.points ? +(m.sumPower   / pts).toFixed(1) : null,
-      max_power:    m.maxPower   || null,
-      total_distance: lastDataRef.current?.distance ?? null,
-      total_calories: lastDataRef.current?.calories ?? null,
-    }).eq('id', activity.id)
+      ended_at:         new Date().toISOString(),
+      duration_seconds: gameResult.duration,
+      avg_speed:        avgSpeed > 0 ? +avgSpeed.toFixed(2) : null,
+      total_distance:   gameResult.distance  || null,
+      total_calories:   gameResult.calories  || null,
+    }).eq('id', activityIdRef.current)
 
-    setActivity(null)
-    setElapsed(0)
-    setFinishing(false)
-    navigate('/historico')
-  }
+    activityIdRef.current = null
+    setSaving(false)
+  }, [isGuest])
 
-  // Cleanup ao desmontar
+  // ── New activity ────────────────────────────────────────────────────────────
+  const handleNewActivity = useCallback(() => {
+    setResult(null)
+    setScreen('lobby')
+  }, [])
+
+  // ── Cleanup on unmount ──────────────────────────────────────────────────────
   useEffect(() => () => {
     clearInterval(timerRef.current)
     clearInterval(logTimerRef.current)
   }, [])
 
-  const handleLogout = async () => {
-    await disconnect()
-    await supabase.auth.signOut()
+  // ── PLAYING ─────────────────────────────────────────────────────────────────
+  if (screen === 'playing') {
+    return (
+      <ActivityGame
+        btData={data}
+        elapsed={elapsed}
+        paused={paused}
+        onPause={handlePause}
+        onFinish={handleFinish}
+      />
+    )
   }
 
-  const handleExitGuest = () => {
-    disconnect()
-    onExitGuest()
+  // ── SUMMARY ─────────────────────────────────────────────────────────────────
+  if (screen === 'summary' && result) {
+    return (
+      <SummaryGame
+        result={result}
+        saving={saving}
+        isGuest={isGuest}
+        onNewActivity={handleNewActivity}
+        onViewHistory={() => navigate('/historico')}
+        onExitGuest={onExitGuest}
+      />
+    )
   }
+
+  // ── LOBBY ────────────────────────────────────────────────────────────────────
+  const connected = status === 'connected'
 
   return (
-    <div className="min-h-screen bg-gray-950 px-4 py-6">
+    <div style={{
+      minHeight: '100dvh',
+      background: '#050812',
+      display: 'flex', flexDirection: 'column',
+      fontFamily: '-apple-system, system-ui, sans-serif',
+      color: '#fff',
+    }}>
       {/* Header */}
-      <div className="mx-auto mb-6 flex max-w-2xl items-center justify-between">
-        <div className="flex items-center gap-3">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-brand-600">
-            <svg className="h-5 w-5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.8}
-                d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" />
+      <div style={{
+        padding: '20px 20px 0',
+        display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+      }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{
+            width: 36, height: 36, borderRadius: 10,
+            background: 'linear-gradient(135deg, #2BD37A, #0d8a4a)',
+            display: 'flex', alignItems: 'center', justifyContent: 'center',
+            boxShadow: '0 0 16px rgba(43,211,122,0.4)',
+          }}>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2" strokeLinecap="round">
+              <circle cx="5.5" cy="17.5" r="3.5"/><circle cx="18.5" cy="17.5" r="3.5"/>
+              <path d="M15 6a1 1 0 0 0-1-1h-4L7 17.5"/>
+              <path d="M15 6l3 11.5"/><path d="M9 6h9"/>
             </svg>
           </div>
-          <span className="font-bold text-white">Gallant Tracker</span>
+          <span style={{ fontWeight: 800, fontSize: 18, letterSpacing: 0.5 }}>Gallant Tracker</span>
         </div>
-        <div className="flex items-center gap-3">
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           {!isGuest && (
             <button
               onClick={() => navigate('/historico')}
-              className="rounded-lg px-3 py-1.5 text-sm text-gray-400 hover:text-white transition"
-            >
+              style={{
+                padding: '6px 14px', borderRadius: 10,
+                background: 'rgba(255,255,255,0.06)',
+                border: '1px solid rgba(255,255,255,0.1)',
+                color: 'rgba(255,255,255,0.7)', fontSize: 13, cursor: 'pointer',
+              }}>
               Histórico
             </button>
           )}
           {isGuest ? (
-            <button
-              onClick={handleExitGuest}
-              className="rounded-lg border border-brand-500/50 px-3 py-1.5 text-sm font-medium text-brand-400 hover:text-brand-300 transition"
-            >
+            <button onClick={onExitGuest} style={{
+              padding: '6px 14px', borderRadius: 10,
+              background: 'rgba(43,211,122,0.12)',
+              border: '1px solid rgba(43,211,122,0.3)',
+              color: '#2BD37A', fontSize: 13, fontWeight: 600, cursor: 'pointer',
+            }}>
               Criar conta
             </button>
           ) : (
-            <button
-              onClick={handleLogout}
-              className="rounded-lg px-3 py-1.5 text-sm text-gray-400 hover:text-white transition"
-            >
+            <button onClick={async () => { await disconnect(); await supabase.auth.signOut() }} style={{
+              padding: '6px 14px', borderRadius: 10,
+              background: 'rgba(255,255,255,0.04)',
+              border: '1px solid rgba(255,255,255,0.08)',
+              color: 'rgba(255,255,255,0.5)', fontSize: 13, cursor: 'pointer',
+            }}>
               Sair
             </button>
           )}
         </div>
       </div>
 
-      <div className="mx-auto max-w-2xl space-y-5">
+      {/* Guest banner */}
+      {isGuest && (
+        <div style={{
+          margin: '16px 20px 0',
+          padding: '10px 16px', borderRadius: 12,
+          background: 'rgba(255,197,51,0.08)', border: '1px solid rgba(255,197,51,0.25)',
+          display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+        }}>
+          <span style={{ fontSize: 13, color: '#FFC533' }}>⚠️ Modo visitante — dados não são salvos</span>
+          <button onClick={onExitGuest} style={{
+            fontSize: 12, color: '#FFC533', background: 'none', border: 'none',
+            textDecoration: 'underline', cursor: 'pointer', padding: 0,
+          }}>Criar conta</button>
+        </div>
+      )}
 
-        {/* Banner modo visitante */}
-        {isGuest && (
-          <div className="flex items-center justify-between rounded-xl border border-yellow-500/30 bg-yellow-500/8 px-4 py-3">
-            <div className="flex items-center gap-2 text-sm text-yellow-400">
-              <span>⚠️</span>
-              <span>Modo visitante — dados de treino não são salvos</span>
+      {/* Content */}
+      <div style={{
+        flex: 1, display: 'flex', flexDirection: 'column',
+        alignItems: 'center', justifyContent: 'center',
+        padding: '24px 20px',
+        gap: 20,
+      }}>
+        {/* Connection card */}
+        <div style={{
+          width: '100%', maxWidth: 440,
+          padding: '24px', borderRadius: 24,
+          background: 'rgba(255,255,255,0.04)',
+          border: `1px solid ${connected ? 'rgba(43,211,122,0.35)' : 'rgba(255,255,255,0.1)'}`,
+          boxShadow: connected ? '0 0 30px rgba(43,211,122,0.15)' : 'none',
+          transition: 'all 0.4s',
+        }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+            {/* Status dot */}
+            <div style={{
+              width: 12, height: 12, borderRadius: '50%',
+              background: connected ? '#2BD37A' : status === 'connecting' ? '#FFC533' : '#555',
+              boxShadow: connected ? '0 0 10px #2BD37A' : status === 'connecting' ? '0 0 10px #FFC533' : 'none',
+            }}/>
+            <div style={{ flex: 1 }}>
+              <div style={{ fontSize: 15, fontWeight: 700, color: '#fff' }}>
+                {connected ? 'Bike conectada' : status === 'connecting' ? 'Conectando…' : 'Bike desconectada'}
+              </div>
+              {errorMsg && <div style={{ fontSize: 12, color: '#FF3B5C', marginTop: 2 }}>{errorMsg}</div>}
             </div>
-            <button
-              onClick={handleExitGuest}
-              className="text-xs font-medium text-yellow-400 underline hover:text-yellow-300"
-            >
-              Criar conta
-            </button>
-          </div>
-        )}
-
-        {/* Conexão Bluetooth */}
-        <div className="rounded-2xl border border-gray-800 bg-gray-900 p-5">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className={`h-2.5 w-2.5 rounded-full ${
-                status === 'connected'   ? 'bg-green-400 shadow-[0_0_6px_#4ade80]' :
-                status === 'connecting'  ? 'bg-yellow-400 animate-pulse' :
-                status === 'error'       ? 'bg-red-400' : 'bg-gray-600'
-              }`} />
-              <span className="text-sm font-medium text-gray-300">
-                {status === 'connected'  ? 'Bike conectada' :
-                 status === 'connecting' ? 'Conectando...' :
-                 status === 'error'      ? 'Erro na conexão' : 'Bike desconectada'}
-              </span>
-            </div>
-            {status !== 'connected' ? (
-              <button
-                onClick={connect}
-                disabled={status === 'connecting'}
-                className="rounded-xl bg-brand-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-brand-700 active:scale-95 disabled:opacity-60"
-              >
-                {status === 'connecting' ? 'Conectando...' : 'Conectar Bike'}
+            {!connected ? (
+              <button onClick={connect} disabled={status === 'connecting'} style={{
+                padding: '9px 18px', borderRadius: 12,
+                background: status === 'connecting'
+                  ? 'rgba(255,255,255,0.1)'
+                  : 'linear-gradient(135deg, #2BD37A, #15C060)',
+                border: 'none', color: status === 'connecting' ? '#999' : '#002210',
+                fontSize: 14, fontWeight: 700, cursor: status === 'connecting' ? 'not-allowed' : 'pointer',
+                boxShadow: status === 'connecting' ? 'none' : '0 0 16px rgba(43,211,122,0.4)',
+              }}>
+                Conectar
               </button>
             ) : (
-              <button
-                onClick={disconnect}
-                disabled={!!activity}
-                className="rounded-xl border border-gray-700 px-4 py-2 text-sm font-medium text-gray-300 transition hover:bg-gray-800 disabled:opacity-40 disabled:cursor-not-allowed"
-              >
+              <button onClick={disconnect} style={{
+                padding: '9px 18px', borderRadius: 12,
+                background: 'rgba(255,255,255,0.06)',
+                border: '1px solid rgba(255,255,255,0.15)',
+                color: 'rgba(255,255,255,0.6)', fontSize: 14, cursor: 'pointer',
+              }}>
                 Desconectar
               </button>
             )}
           </div>
-          {errorMsg && (
-            <p className="mt-3 text-sm text-red-400">{errorMsg}</p>
+
+          {/* Live metrics preview when connected */}
+          {connected && data && (
+            <div style={{
+              marginTop: 20,
+              display: 'grid', gridTemplateColumns: '1fr 1fr 1fr',
+              gap: 8,
+            }}>
+              {[
+                { label: 'POTÊNCIA', value: data.power    != null ? `${Math.round(data.power)}W`    : '—', color: '#FF3B5C' },
+                { label: 'VELOCID.', value: data.speed    != null ? `${data.speed.toFixed(1)}`       : '—', color: '#2BD37A' },
+                { label: 'CADÊNCIA', value: data.cadence  != null ? `${Math.round(data.cadence)}`   : '—', color: '#FFC533' },
+              ].map((m) => (
+                <div key={m.label} style={{
+                  padding: '8px 10px', borderRadius: 12,
+                  background: 'rgba(255,255,255,0.04)',
+                  border: `1px solid ${m.color}22`,
+                  textAlign: 'center',
+                }}>
+                  <div style={{ fontSize: 9, letterSpacing: 1.2, color: 'rgba(255,255,255,0.4)', fontWeight: 700 }}>{m.label}</div>
+                  <div style={{
+                    fontFamily: '"JetBrains Mono", ui-monospace, monospace',
+                    fontSize: 20, fontWeight: 700, color: m.color,
+                    fontVariantNumeric: 'tabular-nums',
+                  }}>{m.value}</div>
+                </div>
+              ))}
+            </div>
           )}
         </div>
 
-        {/* Métricas ao vivo */}
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-          <MetricCard label="Velocidade"  value={fmt(data?.speed,    1)} unit="km/h" icon="🚀" active={!!activity} />
-          <MetricCard label="Cadência"    value={fmt(data?.cadence,  0)} unit="RPM"  icon="🔄" active={!!activity} />
-          <MetricCard label="Potência"    value={fmt(data?.power,    0)} unit="W"    icon="⚡" active={!!activity} />
-          <MetricCard label="Distância"   value={fmt(data?.distance, 2)} unit="km"   icon="📍" active={!!activity} />
-          <MetricCard label="Calorias"    value={fmt(data?.calories, 0)} unit="kcal" icon="🔥" active={!!activity} />
-          <MetricCard label="Duração"     value={fmtDuration(elapsed)} unit=""      icon="⏱" active={!!activity} highlight />
-        </div>
-
-        {/* Botão Iniciar / Encerrar */}
-        <div className="pt-2">
-          {!activity ? (
-            <button
-              onClick={startActivity}
-              disabled={status !== 'connected'}
-              className="w-full rounded-2xl bg-green-600 py-4 text-base font-bold text-white shadow-lg shadow-green-600/20 transition hover:bg-green-500 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none"
-            >
-              Iniciar Atividade
-            </button>
-          ) : (
-            <button
-              onClick={endActivity}
-              disabled={finishing}
-              className="w-full rounded-2xl bg-red-600 py-4 text-base font-bold text-white shadow-lg shadow-red-600/20 transition hover:bg-red-500 active:scale-95 disabled:opacity-60"
-            >
-              {finishing ? 'Salvando...' : 'Encerrar Atividade'}
-            </button>
-          )}
-          {status !== 'connected' && !activity && (
-            <p className="mt-2 text-center text-xs text-gray-500">Conecte a bike para iniciar uma atividade</p>
-          )}
-        </div>
-
+        {/* Start button */}
+        <button
+          onClick={startActivity}
+          disabled={!connected}
+          style={{
+            width: '100%', maxWidth: 440,
+            height: 64, borderRadius: 20,
+            background: connected
+              ? 'linear-gradient(135deg, #2BD37A 0%, #15C060 100%)'
+              : 'rgba(255,255,255,0.06)',
+            border: connected ? 'none' : '1px solid rgba(255,255,255,0.1)',
+            color: connected ? '#001a0a' : 'rgba(255,255,255,0.25)',
+            fontSize: 17, fontWeight: 800, letterSpacing: 1,
+            textTransform: 'uppercase', cursor: connected ? 'pointer' : 'not-allowed',
+            boxShadow: connected ? '0 0 32px rgba(43,211,122,0.5), 0 4px 24px rgba(43,211,122,0.3)' : 'none',
+            transition: 'all 0.3s',
+          }}
+        >
+          {connected ? '▶ INICIAR ATIVIDADE' : 'Conecte a bike para iniciar'}
+        </button>
       </div>
     </div>
   )
