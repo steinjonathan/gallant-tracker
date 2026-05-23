@@ -1,28 +1,68 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { useTicker, RARITIES } from './gameUtils'
 
-// ─── Flag SVG ─────────────────────────────────────────────────────────────────
+// ─── Checkpoint Orb ───────────────────────────────────────────────────────────
 export function Flag({ rarity = 'bronze', size = 56 }) {
   const r = RARITIES[rarity]
+  const gid = `orb-${rarity}-${size}`
   return (
-    <svg width={size} height={size * 1.25} viewBox="0 0 56 70"
-      style={{ filter: `drop-shadow(0 0 12px ${r.glow}88)` }}>
+    <svg width={size * 1.4} height={size * 1.4} viewBox="0 0 80 80"
+      style={{ filter: `drop-shadow(0 0 18px ${r.glow})`, overflow: 'visible' }}>
       <defs>
-        <linearGradient id={`flag-${rarity}`} x1="0" y1="0" x2="1" y2="1">
+        <radialGradient id={`${gid}-core`} cx="0.5" cy="0.5">
+          <stop offset="0" stopColor="#ffffff"/>
+          <stop offset="0.3" stopColor={r.glow}/>
+          <stop offset="0.7" stopColor={r.color}/>
+          <stop offset="1" stopColor={r.color} stopOpacity="0"/>
+        </radialGradient>
+        <linearGradient id={`${gid}-ring`} x1="0" y1="0" x2="1" y2="1">
           <stop offset="0" stopColor={r.glow}/>
-          <stop offset="0.5" stopColor={r.color}/>
-          <stop offset="1" stopColor={r.color} stopOpacity="0.9"/>
+          <stop offset="1" stopColor={r.color}/>
         </linearGradient>
       </defs>
-      <rect x="25" y="6" width="3" height="60" rx="1.5" fill="#2a2a2a"/>
-      <path d="M28 8 L52 16 L28 26 Z" fill={`url(#flag-${rarity})`} stroke={r.glow} strokeWidth="1"/>
-      <path d="M28 10 L45 16 L28 22 Z" fill="#000" opacity="0.15"/>
-      <rect x="32" y="11" width="3" height="3" fill="#000" opacity="0.25"/>
-      <rect x="38" y="13" width="3" height="3" fill="#000" opacity="0.25"/>
-      <rect x="35" y="15" width="3" height="3" fill="#fff" opacity="0.3"/>
-      <ellipse cx="26.5" cy="66" rx="10" ry="2" fill="#000" opacity="0.5"/>
+
+      {/* Outer rotating ring (segmented) */}
+      <g style={{ transformOrigin: '40px 40px', animation: 'orbSpin 6s linear infinite' }}>
+        {[0, 60, 120, 180, 240, 300].map((deg) => (
+          <rect key={deg} x="38" y="6" width="4" height="8" rx="2"
+            fill={r.glow}
+            transform={`rotate(${deg} 40 40)`}
+            opacity="0.95"/>
+        ))}
+      </g>
+
+      {/* Pulsing outer ring */}
+      <circle cx="40" cy="40" r="30" fill="none"
+        stroke={`url(#${gid}-ring)`} strokeWidth="3"
+        style={{ animation: 'orbPulse 1.4s ease-in-out infinite' }}/>
+
+      {/* Mid dashed ring — reverse spin */}
+      <circle cx="40" cy="40" r="24" fill="none"
+        stroke={r.color} strokeWidth="1.5" strokeOpacity="0.6"
+        strokeDasharray="3 4"
+        style={{ transformOrigin: '40px 40px', animation: 'orbSpin 4s linear infinite reverse' }}/>
+
+      {/* Glowing core fill */}
+      <circle cx="40" cy="40" r="22" fill={`url(#${gid}-core)`}/>
+
+      {/* Bright center */}
+      <circle cx="40" cy="40" r="10" fill={r.glow}
+        style={{ animation: 'orbGlow 1s ease-in-out infinite' }}/>
+      <circle cx="40" cy="40" r="5" fill="#fff"/>
+
+      {/* Star icon */}
+      <g transform="translate(40 40)">
+        <path d="M0 -14 L3.5 -4 L14 -4 L5.5 2 L8.5 12 L0 6 L-8.5 12 L-5.5 2 L-14 -4 L-3.5 -4 Z"
+          fill="#fff" opacity="0.95"
+          style={{ filter: `drop-shadow(0 0 4px ${r.glow})` }}/>
+      </g>
+
+      {/* Rarity stars at bottom */}
       {Array.from({ length: r.stars }).map((_, i) => (
-        <circle key={i} cx={14 + i * 7} cy={66} r="1.8" fill={r.glow}/>
+        <g key={i} transform={`translate(${40 - (r.stars - 1) * 5 + i * 10} 72)`}>
+          <circle r="2.5" fill={r.glow}/>
+          <circle r="2.5" fill="none" stroke="#fff" strokeWidth="0.5" opacity="0.6"/>
+        </g>
       ))}
     </svg>
   )

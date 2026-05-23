@@ -4,6 +4,10 @@ import { supabase } from '../supabaseClient'
 import { useBluetooth } from '../hooks/useBluetooth'
 import ActivityGame from '../game/ActivityGame'
 import SummaryGame from '../game/SummaryGame'
+import MapPicker from './MapPicker'
+import { useBikeSimulator, SIM_FRAMES } from '../dev/useBikeSimulator'
+
+const IS_DEV = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
 
 // ─── Dashboard ────────────────────────────────────────────────────────────────
 // Tela principal: lobby → playing → summary
@@ -11,9 +15,14 @@ import SummaryGame from '../game/SummaryGame'
 export default function Dashboard({ user, isGuest, onExitGuest }) {
   const navigate = useNavigate()
   const { status, data, errorMsg, connect, disconnect } = useBluetooth()
+  const { simActive, simData, simStatus, toggleSim }   = useBikeSimulator()
 
-  // screen: 'lobby' | 'playing' | 'summary'
+  const effectiveStatus = IS_DEV && simActive ? simStatus : status
+  const effectiveData   = IS_DEV && simActive ? simData   : data
+
+  // screen: 'lobby' | 'map-select' | 'playing' | 'summary'
   const [screen,   setScreen]   = useState('lobby')
+  const [activeMap, setActiveMap] = useState(null)
   const [paused,   setPaused]   = useState(false)
   const [elapsed,  setElapsed]  = useState(0)
   const [result,   setResult]   = useState(null)
@@ -25,11 +34,12 @@ export default function Dashboard({ user, isGuest, onExitGuest }) {
   const logTimerRef   = useRef(null)
   const lastDataRef   = useRef(null)
 
-  // Keep lastDataRef fresh
-  useEffect(() => { lastDataRef.current = data }, [data])
+  // Keep lastDataRef fresh (tracks whichever data source is active)
+  useEffect(() => { lastDataRef.current = effectiveData }, [effectiveData])
 
   // ── Start activity ──────────────────────────────────────────────────────────
-  const startActivity = useCallback(async () => {
+  const startActivity = useCallback(async (map) => {
+    setActiveMap(map)
     setElapsed(0)
     setPaused(false)
 
@@ -106,6 +116,7 @@ export default function Dashboard({ user, isGuest, onExitGuest }) {
   // ── New activity ────────────────────────────────────────────────────────────
   const handleNewActivity = useCallback(() => {
     setResult(null)
+    setActiveMap(null)
     setScreen('lobby')
   }, [])
 
@@ -115,11 +126,17 @@ export default function Dashboard({ user, isGuest, onExitGuest }) {
     clearInterval(logTimerRef.current)
   }, [])
 
+  // ── MAP SELECT ──────────────────────────────────────────────────────────────
+  if (screen === 'map-select') {
+    return <MapPicker onSelect={(map) => startActivity(map)}/>
+  }
+
   // ── PLAYING ─────────────────────────────────────────────────────────────────
-  if (screen === 'playing') {
+  if (screen === 'playing' && activeMap) {
     return (
       <ActivityGame
-        btData={data}
+        map={activeMap}
+        btData={effectiveData}
         elapsed={elapsed}
         paused={paused}
         onPause={handlePause}
@@ -143,7 +160,7 @@ export default function Dashboard({ user, isGuest, onExitGuest }) {
   }
 
   // ── LOBBY ────────────────────────────────────────────────────────────────────
-  const connected = status === 'connected'
+  const connected = effectiveStatus === 'connected'
 
   return (
     <div style={{
@@ -232,6 +249,44 @@ export default function Dashboard({ user, isGuest, onExitGuest }) {
         padding: '24px 20px',
         gap: 20,
       }}>
+        {/* Dev simulator panel — localhost only */}
+        {IS_DEV && (
+          <div style={{
+            width: '100%', maxWidth: 440,
+            padding: '14px 18px', borderRadius: 16,
+            background: simActive
+              ? 'rgba(255,140,0,0.1)'
+              : 'rgba(255,255,255,0.03)',
+            border: `1px solid ${simActive ? 'rgba(255,140,0,0.5)' : 'rgba(255,255,255,0.08)'}`,
+            display: 'flex', alignItems: 'center', gap: 12,
+          }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{
+                fontSize: 10, letterSpacing: 1.5, fontWeight: 800,
+                color: simActive ? '#FF8C00' : 'rgba(255,255,255,0.35)',
+                marginBottom: 2,
+              }}>DEV · SIMULADOR DE BIKE</div>
+              <div style={{ fontSize: 12, color: 'rgba(255,255,255,0.5)' }}>
+                {simActive
+                  ? `Simulando ${SIM_FRAMES.length} frames em loop`
+                  : 'Simula dados da bike sem Bluetooth'}
+              </div>
+            </div>
+            <button onClick={toggleSim} style={{
+              padding: '8px 16px', borderRadius: 10, flexShrink: 0,
+              background: simActive
+                ? 'rgba(255,59,92,0.2)'
+                : 'rgba(255,140,0,0.2)',
+              border: `1px solid ${simActive ? '#FF3B5C' : '#FF8C00'}`,
+              color: simActive ? '#FF3B5C' : '#FF8C00',
+              fontSize: 12, fontWeight: 700, letterSpacing: 0.5,
+              cursor: 'pointer', fontFamily: 'inherit',
+            }}>
+              {simActive ? 'Parar' : 'Simular'}
+            </button>
+          </div>
+        )}
+
         {/* Connection card */}
         <div style={{
           width: '100%', maxWidth: 440,
@@ -245,50 +300,58 @@ export default function Dashboard({ user, isGuest, onExitGuest }) {
             {/* Status dot */}
             <div style={{
               width: 12, height: 12, borderRadius: '50%',
-              background: connected ? '#2BD37A' : status === 'connecting' ? '#FFC533' : '#555',
-              boxShadow: connected ? '0 0 10px #2BD37A' : status === 'connecting' ? '0 0 10px #FFC533' : 'none',
+              background: connected ? '#2BD37A' : effectiveStatus === 'connecting' ? '#FFC533' : '#555',
+              boxShadow: connected ? '0 0 10px #2BD37A' : effectiveStatus === 'connecting' ? '0 0 10px #FFC533' : 'none',
             }}/>
             <div style={{ flex: 1 }}>
               <div style={{ fontSize: 15, fontWeight: 700, color: '#fff' }}>
-                {connected ? 'Bike conectada' : status === 'connecting' ? 'Conectando…' : 'Bike desconectada'}
+                {simActive
+                  ? 'Bike simulada (dev)'
+                  : connected
+                    ? 'Bike conectada'
+                    : effectiveStatus === 'connecting'
+                      ? 'Conectando…'
+                      : 'Bike desconectada'}
               </div>
-              {errorMsg && <div style={{ fontSize: 12, color: '#FF3B5C', marginTop: 2 }}>{errorMsg}</div>}
+              {!simActive && errorMsg && <div style={{ fontSize: 12, color: '#FF3B5C', marginTop: 2 }}>{errorMsg}</div>}
             </div>
-            {!connected ? (
-              <button onClick={connect} disabled={status === 'connecting'} style={{
-                padding: '9px 18px', borderRadius: 12,
-                background: status === 'connecting'
-                  ? 'rgba(255,255,255,0.1)'
-                  : 'linear-gradient(135deg, #2BD37A, #15C060)',
-                border: 'none', color: status === 'connecting' ? '#999' : '#002210',
-                fontSize: 14, fontWeight: 700, cursor: status === 'connecting' ? 'not-allowed' : 'pointer',
-                boxShadow: status === 'connecting' ? 'none' : '0 0 16px rgba(43,211,122,0.4)',
-              }}>
-                Conectar
-              </button>
-            ) : (
-              <button onClick={disconnect} style={{
-                padding: '9px 18px', borderRadius: 12,
-                background: 'rgba(255,255,255,0.06)',
-                border: '1px solid rgba(255,255,255,0.15)',
-                color: 'rgba(255,255,255,0.6)', fontSize: 14, cursor: 'pointer',
-              }}>
-                Desconectar
-              </button>
+            {!simActive && (
+              !connected ? (
+                <button onClick={connect} disabled={status === 'connecting'} style={{
+                  padding: '9px 18px', borderRadius: 12,
+                  background: status === 'connecting'
+                    ? 'rgba(255,255,255,0.1)'
+                    : 'linear-gradient(135deg, #2BD37A, #15C060)',
+                  border: 'none', color: status === 'connecting' ? '#999' : '#002210',
+                  fontSize: 14, fontWeight: 700, cursor: status === 'connecting' ? 'not-allowed' : 'pointer',
+                  boxShadow: status === 'connecting' ? 'none' : '0 0 16px rgba(43,211,122,0.4)',
+                }}>
+                  Conectar
+                </button>
+              ) : (
+                <button onClick={disconnect} style={{
+                  padding: '9px 18px', borderRadius: 12,
+                  background: 'rgba(255,255,255,0.06)',
+                  border: '1px solid rgba(255,255,255,0.15)',
+                  color: 'rgba(255,255,255,0.6)', fontSize: 14, cursor: 'pointer',
+                }}>
+                  Desconectar
+                </button>
+              )
             )}
           </div>
 
           {/* Live metrics preview when connected */}
-          {connected && data && (
+          {connected && effectiveData && (
             <div style={{
               marginTop: 20,
               display: 'grid', gridTemplateColumns: '1fr 1fr 1fr',
               gap: 8,
             }}>
               {[
-                { label: 'POTÊNCIA', value: data.power    != null ? `${Math.round(data.power)}W`    : '—', color: '#FF3B5C' },
-                { label: 'VELOCID.', value: data.speed    != null ? `${data.speed.toFixed(1)}`       : '—', color: '#2BD37A' },
-                { label: 'CADÊNCIA', value: data.cadence  != null ? `${Math.round(data.cadence)}`   : '—', color: '#FFC533' },
+                { label: 'POTÊNCIA', value: effectiveData.power   != null ? `${Math.round(effectiveData.power)}W`     : '—', color: '#FF3B5C' },
+                { label: 'VELOCID.', value: effectiveData.speed   != null ? `${effectiveData.speed.toFixed(1)}`        : '—', color: '#2BD37A' },
+                { label: 'CADÊNCIA', value: effectiveData.cadence != null ? `${Math.round(effectiveData.cadence)}`    : '—', color: '#FFC533' },
               ].map((m) => (
                 <div key={m.label} style={{
                   padding: '8px 10px', borderRadius: 12,
@@ -310,7 +373,7 @@ export default function Dashboard({ user, isGuest, onExitGuest }) {
 
         {/* Start button */}
         <button
-          onClick={startActivity}
+          onClick={() => setScreen('map-select')}
           disabled={!connected}
           style={{
             width: '100%', maxWidth: 440,

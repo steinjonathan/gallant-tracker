@@ -169,6 +169,15 @@ export default function SummaryGame({ result, saving, onNewActivity, onViewHisto
           <div style={{ fontSize: 13, letterSpacing: 2, color: 'rgba(255,255,255,0.4)',
             fontWeight: 700, marginBottom: 8 }}>ATIVIDADE CONCLUÍDA</div>
 
+          {result.map && (
+            <div style={{
+              fontSize: 15, fontWeight: 700, marginBottom: 8,
+              color: result.map.accent,
+              textShadow: `0 0 10px ${result.map.accent}66`,
+              letterSpacing: -0.2,
+            }}>{result.map.icon} {result.map.name}</div>
+          )}
+
           {/* Pontos grandes animados */}
           <div style={{ marginBottom: 4 }}>
             <span style={{

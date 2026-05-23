@@ -2,9 +2,12 @@ import { useState, useEffect, useRef, useCallback } from 'react'
 import {
   ZONES, RARITIES, zoneForWatts, generateTrack,
   rarityForAvgWatts, pointsForCollection,
-  useTicker, fmtTime, fmtDist, fmtInt, fmtVal,
+  useTicker, fmtTime, fmtDist, fmtInt,
 } from './gameUtils'
 import { VerticalTrack, Flag } from './Track'
+import { segmentAtDistance } from './maps'
+import { SegmentCue, ActiveTargetRow } from './SegmentTargets'
+import { AltimetryChart } from '../pages/MapPicker'
 
 // ─── Sparkline de watts ───────────────────────────────────────────────────────
 function WattSparkline({ watts, zone, paused }) {
@@ -16,11 +19,11 @@ function WattSparkline({ watts, zone, paused }) {
   }, [watts, paused])
   const max = 400
   return (
-    <svg width={100} height={48} viewBox="0 0 100 48">
+    <svg width={72} height={32} viewBox="0 0 72 32">
       {history.map((w, i) => {
-        const h = Math.min(1, w / max) * 44
+        const h = Math.min(1, w / max) * 28
         const z = zoneForWatts(w)
-        return <rect key={i} x={i * 4} y={48 - h} width={3} height={h}
+        return <rect key={i} x={i * 3} y={32 - h} width={2.5} height={h}
           fill={z.color} opacity={0.4 + (i / history.length) * 0.6} rx={1}/>
       })}
     </svg>
@@ -31,12 +34,12 @@ function WattSparkline({ watts, zone, paused }) {
 function MetricPill({ label, value, unit, accent = '#9AD6FF' }) {
   return (
     <div style={{
-      padding: '8px 10px', borderRadius: 14,
+      padding: '10px 12px', borderRadius: 14,
       background: 'rgba(255,255,255,0.04)',
       border: `1px solid ${accent}22`,
       flex: '1 1 0', minWidth: 0,
     }}>
-      <div style={{ fontSize: 10, letterSpacing: 1.2, textTransform: 'uppercase',
+      <div style={{ fontSize: 9, letterSpacing: 1.2, textTransform: 'uppercase',
         color: 'rgba(255,255,255,0.55)', fontWeight: 600, marginBottom: 2 }}>{label}</div>
       <div style={{ display: 'flex', alignItems: 'baseline', gap: 4 }}>
         <div style={{
@@ -44,7 +47,7 @@ function MetricPill({ label, value, unit, accent = '#9AD6FF' }) {
           fontSize: 22, fontWeight: 700, color: accent, lineHeight: 1,
           fontVariantNumeric: 'tabular-nums',
         }}>{value}</div>
-        {unit && <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.45)', fontWeight: 500 }}>{unit}</div>}
+        {unit && <div style={{ fontSize: 9, color: 'rgba(255,255,255,0.45)', fontWeight: 500 }}>{unit}</div>}
       </div>
     </div>
   )
@@ -93,7 +96,7 @@ function CollectionToast({ item }) {
         display: 'flex', alignItems: 'center', gap: 10,
         border: `2px solid ${r.glow}`,
       }}>
-        <div style={{ fontSize: 18 }}>🏁</div>
+        <div style={{ fontSize: 18 }}>⭐</div>
         <div>
           <div style={{ fontSize: 10, letterSpacing: 1.5, fontWeight: 800, color: '#0a0a0a' }}>{r.name}</div>
           <div style={{
@@ -106,40 +109,8 @@ function CollectionToast({ item }) {
   )
 }
 
-// ─── Indicador lateral de zona ────────────────────────────────────────────────
-function ZoneIndicator({ zone, watts }) {
-  const pct = Math.min(100, ((watts || 0) / 400) * 100)
-  return (
-    <div style={{
-      position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)',
-      width: 8, height: 200, borderRadius: 6,
-      background: 'rgba(255,255,255,0.06)', zIndex: 10, overflow: 'hidden',
-      border: '1px solid rgba(255,255,255,0.08)',
-    }}>
-      <div style={{
-        position: 'absolute', bottom: 0, left: 0, right: 0,
-        height: `${pct}%`,
-        background: `linear-gradient(to top, ${zone.color}, ${zone.glow})`,
-        boxShadow: `0 0 16px ${zone.color}`,
-        transition: 'height 0.2s, background 0.4s',
-      }}/>
-      {[40, 65].map((p) => (
-        <div key={p} style={{
-          position: 'absolute', left: 0, right: 0, bottom: `${p}%`,
-          height: 1, background: 'rgba(255,255,255,0.3)',
-        }}/>
-      ))}
-    </div>
-  )
-}
-
 // ─── ActivityGame ─────────────────────────────────────────────────────────────
-// btData: dados vindos do useBluetooth hook (speed, cadence, power, distance, calories)
-// elapsed: segundos desde o início (controlado pelo Dashboard)
-// paused: bool
-// onPause: fn
-// onFinish: fn(result)
-export default function ActivityGame({ btData, elapsed, paused, onPause, onFinish }) {
+export default function ActivityGame({ map, btData, elapsed, paused, onPause, onFinish }) {
   const watts    = btData?.power    ?? 0
   const speed    = btData?.speed    ?? 0
   const cadence  = btData?.cadence  ?? 0
@@ -148,17 +119,38 @@ export default function ActivityGame({ btData, elapsed, paused, onPause, onFinis
 
   const zone = zoneForWatts(watts)
 
-  const [points, setPoints]     = useState(0)
+  const [points, setPoints]       = useState(0)
   const [collected, setCollected] = useState([])
-  const [toast, setToast]       = useState(null)
-  const [bump, setBump]         = useState(false)
-  const [flash, setFlash]       = useState(null)
+  const [toast, setToast]         = useState(null)
+  const [bump, setBump]           = useState(false)
+  const [flash, setFlash]         = useState(null)
 
-  const [track, setTrack]       = useState(() => generateTrack(20, 0.4))
+  // Track checkpoints using map distance
+  const [track, setTrack] = useState(() =>
+    generateTrack(map.distance, Math.max(0.3, map.distance / 12))
+  )
 
+  // Segment tracking
+  const [currentSegIdx, setCurrentSegIdx] = useState(0)
+  const [cueSeg, setCueSeg]               = useState(null)
+  const currentSegment = map.segments[currentSegIdx]
+
+  // Show initial segment cue on mount
+  useEffect(() => {
+    setCueSeg({ ...map.segments[0], _segIndex: 0 })
+  }, [])
+
+  // Detect segment transitions as distance changes
+  useEffect(() => {
+    const found = segmentAtDistance(map, distance)
+    if (found.index !== currentSegIdx) {
+      setCurrentSegIdx(found.index)
+      setCueSeg({ ...found.segment, _segIndex: found.index })
+    }
+  }, [distance, map, currentSegIdx])
+
+  // Watts history for rarity calculation
   const wattsHistory = useRef([])
-
-  // Acumula histórico de watts para calcular raridade
   useTicker(() => {
     if (paused) return
     wattsHistory.current.push(watts)
@@ -182,12 +174,9 @@ export default function ActivityGame({ btData, elapsed, paused, onPause, onFinis
     setTimeout(() => setFlash(null), 400)
   }, [])
 
-  const next = track.find((cp) => !cp.collected && cp.distance > distance)
-  const distToNext = next ? (next.distance - distance) : 0
-
   const handleFinish = () => {
     onFinish({
-      points, distance, duration: elapsed,
+      map, points, distance, duration: elapsed,
       calories, collected,
       avgSpeed: elapsed > 0 ? (distance / (elapsed / 3600)) : 0,
     })
@@ -200,7 +189,7 @@ export default function ActivityGame({ btData, elapsed, paused, onPause, onFinis
       display: 'flex', flexDirection: 'column',
       fontFamily: '-apple-system, system-ui, sans-serif',
     }}>
-      {/* Flash de coleta */}
+      {/* Collection flash */}
       {flash && (
         <div style={{
           position: 'absolute', inset: 0, zIndex: 100, pointerEvents: 'none',
@@ -212,30 +201,48 @@ export default function ActivityGame({ btData, elapsed, paused, onPause, onFinis
       {/* TOP BAR */}
       <div style={{
         position: 'relative', zIndex: 20,
-        padding: '16px 16px 12px',
-        display: 'flex', alignItems: 'center', gap: 10,
+        padding: '16px 14px 8px',
+        display: 'flex', alignItems: 'center', gap: 8,
       }}>
         <button onClick={onPause} style={{
-          width: 40, height: 40, borderRadius: 12,
+          width: 36, height: 36, borderRadius: 10, flexShrink: 0,
           background: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.15)',
           color: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center',
-          cursor: 'pointer',
+          cursor: 'pointer', padding: 0,
         }}>
           {paused
-            ? <svg width="14" height="16" viewBox="0 0 14 16"><path d="M2 1 L13 8 L2 15 Z" fill="#fff"/></svg>
-            : <svg width="12" height="16" viewBox="0 0 12 16"><rect x="1" y="1" width="3.5" height="14" fill="#fff" rx="1"/><rect x="7.5" y="1" width="3.5" height="14" fill="#fff" rx="1"/></svg>
+            ? <svg width="12" height="14" viewBox="0 0 12 14"><path d="M1 1 L11 7 L1 13 Z" fill="#fff"/></svg>
+            : <svg width="11" height="14" viewBox="0 0 11 14"><rect x="0.5" y="1" width="3" height="12" fill="#fff" rx="1"/><rect x="6.5" y="1" width="3" height="12" fill="#fff" rx="1"/></svg>
           }
         </button>
-        <div style={{ flex: 1 }}>
-          <div style={{ fontSize: 10, letterSpacing: 1.2, color: 'rgba(255,255,255,0.5)', fontWeight: 600 }}>
-            ZONA ATUAL · POTÊNCIA
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 9, letterSpacing: 1.2, color: 'rgba(255,255,255,0.5)', fontWeight: 600, lineHeight: 1 }}>
+            {map.icon} {map.name.toUpperCase()}
           </div>
-          <div style={{
-            fontSize: 18, fontWeight: 800, color: zone.color,
-            letterSpacing: 0.5, textShadow: `0 0 10px ${zone.color}88`,
-          }}>{zone.label}</div>
+          <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
+            <div style={{
+              fontFamily: '"JetBrains Mono", monospace',
+              fontSize: 14, fontWeight: 800, color: '#fff',
+              fontVariantNumeric: 'tabular-nums',
+            }}>{fmtDist(distance)}/{map.distance}km</div>
+            <div style={{ fontSize: 10, color: zone.color, fontWeight: 700, textShadow: `0 0 6px ${zone.color}` }}>
+              · {zone.label}
+            </div>
+          </div>
         </div>
+        <WattSparkline watts={watts} zone={zone} paused={paused}/>
         <PointCounter points={points} bumped={bump}/>
+      </div>
+
+      {/* ALTIMETRY STRIP */}
+      <div style={{
+        position: 'relative', zIndex: 15,
+        margin: '2px 12px 4px',
+        borderRadius: 10, overflow: 'hidden',
+        background: 'rgba(0,0,0,0.4)',
+        border: '1px solid rgba(255,255,255,0.06)',
+      }}>
+        <AltimetryChart map={map} distance={distance} height={48}/>
       </div>
 
       {/* TRACK */}
@@ -247,91 +254,54 @@ export default function ActivityGame({ btData, elapsed, paused, onPause, onFinis
           paused={paused}
           onCollect={handleCollect}
         />
-        <ZoneIndicator zone={zone} watts={watts}/>
 
-        {/* Próximo checkpoint */}
-        {next && (
-          <div style={{
-            position: 'absolute', top: 16, right: 16, zIndex: 15,
-            padding: '8px 12px', borderRadius: 12,
-            background: 'rgba(0,0,0,0.6)', backdropFilter: 'blur(10px)',
-            border: `1px solid ${RARITIES[next.previewRarity].color}55`,
-            display: 'flex', alignItems: 'center', gap: 8,
-          }}>
-            <Flag rarity={next.previewRarity} size={20}/>
-            <div>
-              <div style={{ fontSize: 9, letterSpacing: 1, color: 'rgba(255,255,255,0.5)', fontWeight: 600 }}>PRÓXIMO</div>
-              <div style={{
-                fontFamily: '"JetBrains Mono", ui-monospace, monospace',
-                fontSize: 14, fontWeight: 700, color: '#fff',
-                fontVariantNumeric: 'tabular-nums',
-              }}>{(distToNext * 1000).toFixed(0)}m</div>
-            </div>
-          </div>
+        {cueSeg && (
+          <SegmentCue
+            segment={cueSeg}
+            segIndex={cueSeg._segIndex}
+            onDismiss={() => setCueSeg(null)}
+          />
         )}
 
         <CollectionToast item={toast}/>
       </div>
 
-      {/* PAINEL DE MÉTRICAS */}
+      {/* ACTIVE TARGET ROW */}
+      <div style={{ position: 'relative', zIndex: 20, padding: '4px 12px 0' }}>
+        <ActiveTargetRow
+          segment={currentSegment}
+          current={{ watts, speed, cadence }}
+        />
+      </div>
+
+      {/* METRICS */}
       <div style={{
         position: 'relative', zIndex: 20,
-        padding: '12px 16px',
-        background: 'linear-gradient(to top, rgba(5,8,18,0.98), rgba(5,8,18,0.7))',
-        borderTop: '1px solid rgba(255,255,255,0.06)',
+        padding: '6px 12px 8px',
+        background: 'linear-gradient(to top, rgba(5,8,18,0.98), rgba(5,8,18,0.4))',
       }}>
-        {/* Potência (grande) */}
-        <div style={{
-          padding: '14px 16px', borderRadius: 16, marginBottom: 10,
-          background: `linear-gradient(135deg, ${zone.color}18, rgba(0,0,0,0))`,
-          border: `1px solid ${zone.color}55`,
-          boxShadow: `0 0 24px ${zone.color}33, inset 0 0 16px ${zone.color}11`,
-          display: 'flex', alignItems: 'center', gap: 16,
-          animation: paused ? 'none' : `powerPulse ${zone.key === 'hard' ? 0.5 : zone.key === 'med' ? 0.9 : 1.4}s ease-in-out infinite`,
-        }}>
-          <div style={{ flex: 1 }}>
-            <div style={{ fontSize: 10, letterSpacing: 1.5, color: 'rgba(255,255,255,0.6)', fontWeight: 700 }}>POTÊNCIA</div>
-            <div style={{ display: 'flex', alignItems: 'baseline', gap: 6 }}>
-              <div style={{
-                fontFamily: '"JetBrains Mono", ui-monospace, monospace',
-                fontSize: 52, fontWeight: 800, color: zone.color, lineHeight: 1,
-                textShadow: `0 0 20px ${zone.color}aa`,
-                fontVariantNumeric: 'tabular-nums',
-              }}>{watts > 0 ? fmtInt(watts) : '—'}</div>
-              <div style={{ fontSize: 14, color: 'rgba(255,255,255,0.6)', fontWeight: 600 }}>W</div>
-            </div>
-          </div>
-          <WattSparkline watts={watts} zone={zone} paused={paused}/>
+        <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+          <MetricPill label="DISTÂNCIA" value={fmtDist(distance)} unit="km"  accent="#C8F0FF"/>
+          <MetricPill label="DURAÇÃO"   value={fmtTime(elapsed)}  unit=""    accent="#C8F0FF"/>
+          <MetricPill label="KCAL"      value={calories > 0 ? fmtInt(calories) : '—'} unit="" accent="#FFB870"/>
         </div>
 
-        <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
-          <MetricPill label="VELOCIDADE" value={speed > 0 ? fmtVal(speed, 1) : '—'} unit="km/h" accent="#9AD6FF"/>
-          <MetricPill label="CADÊNCIA"   value={cadence > 0 ? fmtInt(cadence) : '—'} unit="rpm" accent="#9AD6FF"/>
-          <MetricPill label="DURAÇÃO"    value={fmtTime(elapsed)} unit="" accent="#C8F0FF"/>
-        </div>
         <div style={{ display: 'flex', gap: 8 }}>
-          <MetricPill label="DISTÂNCIA"  value={fmtDist(distance)} unit="km"   accent="#C8F0FF"/>
-          <MetricPill label="KCAL"       value={calories > 0 ? fmtInt(calories) : '—'} unit="" accent="#FFB870"/>
-          <MetricPill label="PONTOS"     value={points.toLocaleString('pt-BR')} unit="" accent="#FFD84D"/>
-        </div>
-
-        {/* Botões */}
-        <div style={{ display: 'flex', gap: 8, marginTop: 12 }}>
           <button onClick={onPause} style={{
-            flex: 1, height: 48, borderRadius: 14,
-            background: paused ? 'linear-gradient(135deg, #2BD37A, #15E66E)' : 'rgba(255,255,255,0.08)',
-            border: `1px solid ${paused ? '#2BD37A' : 'rgba(255,255,255,0.15)'}`,
+            flex: 1, height: 44, borderRadius: 12,
+            background: paused ? 'linear-gradient(135deg, #2BD37A, #15E66E)' : 'rgba(255,255,255,0.06)',
+            border: `1px solid ${paused ? '#2BD37A' : 'rgba(255,255,255,0.12)'}`,
             color: paused ? '#003318' : '#fff',
-            fontSize: 13, fontWeight: 700, letterSpacing: 1,
+            fontSize: 12, fontWeight: 700, letterSpacing: 1,
             textTransform: 'uppercase', cursor: 'pointer',
             boxShadow: paused ? '0 0 20px rgba(43,211,122,0.5)' : 'none',
           }}>
             {paused ? '▶ RETOMAR' : '❚❚ PAUSAR'}
           </button>
           <button onClick={handleFinish} style={{
-            flex: 1, height: 48, borderRadius: 14,
+            flex: 1, height: 44, borderRadius: 12,
             background: 'rgba(255,59,92,0.15)', border: '1px solid #FF3B5C',
-            color: '#FF3B5C', fontSize: 13, fontWeight: 700,
+            color: '#FF3B5C', fontSize: 12, fontWeight: 700,
             letterSpacing: 1, textTransform: 'uppercase', cursor: 'pointer',
           }}>
             ■ FINALIZAR
